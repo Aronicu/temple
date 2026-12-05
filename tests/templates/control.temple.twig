@@ -1,0 +1,15 @@
+{# start comment -#}
+<div>
+{%- for row in this.rows -%}
+  [
+  {%- if row == 0 -%}
+    zero
+  {%- elseif row == 1 -%}
+    one
+  {%- else -%}
+    {%- for k in 0..<row -%}{{- k -}}{%- end -%}
+  {%- end -%}
+  ]
+{%- end -%}
+</div>
+{#- trailing comment #}

@@ -1,0 +1,3 @@
+{% extends "layout_mid.temple.twig" %}
+{% block title %}{% super %} | {{ this.page_title }}{% endblock %}
+{% block inner %}{% embed "embed_child.temple.twig" with this.child %}{% end %}

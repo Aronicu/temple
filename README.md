@@ -1,180 +1,174 @@
 # Temple
 
-An experimental in development templating engine for Odin
+A compile-time, zero-overhead templating engine for Odin. Templates are transpiled directly into type-checked Odin procedures with no runtime template parsing or template file dependencies in production binaries.
 
-## Features:
+## Features
 
-* Similar syntax as other mustache based templating engines
-* No runtime overhead, templates are transpiled into regular Odin
-* Safe for HTML output by default (XSS prevention) with an opt-out syntax
-* Support Odin expressions, based on the given context/data
-    * `{{ this.name.? or_else "no name" }}`
-    * `{{ this.welcome if this.user.new else "" }}`
-* Allow user to be explicit with a cast, and emit the correct write calls, eg: `{{ int(this.count + 5) }}`
-* Odin's expressive looping syntax, eg: `{% for name in this.names %} {{ name }} {% end %}`
-* Conditionals, eg: `{% if expression %} yeah! {% elseif expression %} No but Yeah! {% else %} No :( {% end %}`
-* Approximate the size of a templates output, so user can resize a buffer before templating into it
-* Embedding other templates
-* No/minimal runtime errors
-    * Error when template does not exists
-    * Error when temple is called incorrectly
-    * Error when you use something in the template that you don't provide when using
-    * etc.
-* No dependence on having template files after compiling, a single binary contains everything
+* Familiar Twig/Jinja-like syntax (`{{ ... }}`, `{{{ ... }}}`, `{% ... %}`, `{# ... #}`)
+* Compile-time transpilation to Odin with `-disallow-do` compliance
+* Polymorphic output without manual type casts (`string`, `cstring`, integers, floats, `bool`, `rune`, and `enum` values)
+* XSS-safe HTML escaping by default (`&`, `"`, `'`, `<`, `>`, `` ` ``) plus `safe_url(...)` scheme sanitization
+* Explicit unescaped output via `{{{ ... }}}` or `temple.Raw` (`temple.raw(...)`)
+* Template inheritance with `{% extends %}`, `{% block %}`, `{% endblock %}`, and `{% super %}`
+* Reusable parameterized fragments with `{% macro %}`, `{% call %}`, and `{% import %}`
+* Template embedding with optional context narrowing (`{% embed "..." with expr %}`)
+* Whitespace trimming (`{{- -}}`, `{{{- -}}}`, `{%- -%}`, `{#- -#}`) and compile-time comments (`{# ... #}`)
+* Pre-sized rendering helpers (`render_to_builder`, `render_to_string`, `render_to_bytes`) using `approx_bytes`
+* AST-based Odin call-site scanning (`core:odin/parser`), source-mapped error traces, and `--watch` mode
 
-## Goals:
+## Installation & CLI Usage
 
-* More robust and complete parsing of code for `compiled` and `compiled_inline` calls
-* Catch common errors in the CLI, instead of having Odin catch it, this is because if Odin catches it, the source of the error is lost, in the CLI we have context
-* Make the CLI be as fast as possible to not burden the development cycle, ideally almost instant for hundreds of templates
-* Layouts, similar to [{% extends %} in Twig](https://twig.symfony.com/doc/2.x/tags/extends.html)
-* Better errors when inside of an embed, give more context of the embed tree and bubble the error all the way back up 
+Build the compiler CLI:
 
-## Usage:
+```sh
+odin build temple/cli -o:speed -disallow-do -out:temple_cli
+```
 
-Temple has 2 parts, the compiler and the runtime. The compiler is used to compile templates into Odin code,
-these transpiled templates can then be used by importing them into your code via the runtime.
+Expected project layout:
 
-This currently requires the temple code to be in your project, and only used by your project (so not in the shared collection), this might change.
+```text
+Project/
+└── src/
+    ├── views/
+    │   ├── *.temple.html
+    │   └── temple.odin
+    └── main.odin
+```
 
-1. Clone into project: `git submodule add https://github.com/laytan/temple`
-2. Build the compiler CLI: `odin build temple/cli -o:speed -out:temple_cli`
-3. Use the CLI, before running your template using project: `./temple_cli . temple`
-    * The first argument is the path to the root of your project (where to look for templates)
-    * The second argument is the path to temple itself
+Generate `temple.odin` directly into your views directory:
 
-The syntax is most similar/works best with syntax highlighting for the Twig templating engine, so I suggest ending template filenames with `.temple.twig`.
-That is a suggestion and you can call template files however you like.
+```sh
+./temple_cli src -out:src/views -runtime:shared:temple
+```
 
-You can then use the templates like this:
+Flags:
+* `-root:<dir>`: Project root to scan for `compiled` / `compiled_inline` calls (default `.`)
+* `-out:<path>`: Output `.odin` file or directory (writes `temple.odin` if a directory is given)
+* `-pkg:<name>`: Package name for the generated file (auto-detected from existing `.odin` files or `{folder_name}_gen` if omitted, e.g. `views_gen`)
+* `-runtime:<import>`: Odin import path to the `temple` runtime package (default `temple`)
+* `-watch`: Poll for `.odin` and `.temple*` changes and automatically re-transpile
+* `-poll-ms:<ms>`: Polling interval in milliseconds for `-watch` (default `250`)
+
+## Quick Example
 
 ```twig
-<!-- templates/home.temple.twig -->
+<!-- src/views/home.temple.html -->
+{% extends "base.temple.html" %}
 
-Hello, {{ this.name }}!
-
-{% if this.name == "Laytan" %}Cool Name!{% end %}
-
-<!-- add a cast to emit writing of that type (instead of a string), works with int, i64, f32, byte, rune etc. -->
-The count is {{ int(this.count) }} 
-
-{% for i in 1..=5 %}{{ int(i) }}{% end %}
+{% block content %}
+<h1>Hello, {{ this.name }}!</h1>
+<p>Items: {{ this.count }}</p>
+<a href="{{ safe_url(this.website) }}">Profile</a>
+<div>{{{ this.badge_html }}}</div>
+{% end %}
 ```
 
 ```odin
+// src/main.odin
 package main
 
-import "core:os"
+import "core:fmt"
+import "shared:temple"
+import "views"
 
-import "temple"
-
-Home_This :: struct {
-    name: string,
-    count: int,
+Home_Data :: struct {
+	name:       string,
+	count:      int,
+	website:    string,
+	badge_html: string,
 }
 
-home := temple.compiled("templates/home.temple.twig", Home_This)
-
-// Or inline templates:
-// home := temple.compiled_inline(`Hello, {{ this.name }}`, Home_This)
+home := views_gen.compiled("views/home.temple.html", Home_Data)
 
 main :: proc() {
-	w := os.stream_from_handle(os.stdout)
-	home.with(w, {"Laytan", 10})
-
-    // Output:
-    // <!-- templates/home.temple.twig -->
-    //
-    // Hello, Laytan!!
-    //
-    //
-    // <!-- add a cast to emit writing of that type (instead of a string), works with int, i64, f32, byte, rune etc. -->
-    // The count is 10
-    // 12345
-}
-```
-
-Generated code for the previous example looks like the following:
-
-```odin
-package temple
-
-import __temple_io "core:io"
-
-compiled :: proc($path: string, $T: typeid) -> Compiled(T) {
-	when path == "templates/home.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_io.write_string(__temple_w, "<!-- templates/home.temple.twig -->\n\nHello, ") or_return /* 1:1 in template */
-				__temple_n += __temple_write_escaped_string(__temple_w, this.name) or_return /* 3:8 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "!\n") or_return /* 3:23 in template */
-				if this.name == "Laytan" { /* 5:1 in template */
-					__temple_n += __temple_io.write_string(__temple_w, "Cool Name!") or_return /* 5:31 in template */
-				}
-				__temple_n += __temple_io.write_string(__temple_w, "\n\n<!-- add a cast to emit writing of that type (instead of a string), works with int, i64, f32, byte, rune etc. -->\nThe count is ") or_return /* 5:50 in template */
-				__temple_n += __temple_io.write_int(__temple_w, int(this.count)) or_return /* 8:14 in template */
-				__temple_n += __temple_io.write_string(__temple_w, " \n") or_return /* 8:35 in template */
-				for i in 1..=5 { /* 10:1 in template */
-					__temple_n += __temple_io.write_int(__temple_w, int(i)) or_return /* 10:21 in template */
-				}
-				__temple_n += __temple_io.write_string(__temple_w, "\n") or_return /* 10:42 in template */
-				return
-			}, 
-			approx_bytes = 218,
-		}
-	} else {
-		#panic("undefined template \"" + path + "\" did you run the temple transpiler?")
+	html, err := temple.render_to_string(home, Home_Data{
+		name       = "Laytan",
+		count      = 10,
+		website    = "https://example.com",
+		badge_html = "<strong>Verified</strong>",
+	}, context.temp_allocator)
+	if err == nil {
+		fmt.println(html)
 	}
 }
 ```
 
-### Output
+## Template Syntax
 
-```odin
-// Output is denoted by an opening {{ and closing }}
-t := temple.compiled_inline(`{{ "Hello" }}`, struct{})
-// Reference passed in values with `this`, which is of the type you pass as a second argument.
-t := temple.compiled_inline(`{{ this.name }}`, struct{ name: string })
-// Any Odin expression will work, as long as it results in a single string or single value with a cast (next example).
-t := temple.compiled_inline(`{{ this.name or_else this.last_name }}`, struct{ name: Maybe(string), last_name: string })
-// If the value you want to print is not a string, put a cast around it like `int()`, `f32()` or any other types that have a writer in the `io.write_*` namespace.
-t := temple.compiled_inline(`{{ int(this.count) }}`, struct{ count: int })
-```
+### Output & Escaping
 
-### If
+* `{{ expr }}`: HTML-escapes `&`, `"`, `'`, `<`, `>`, and `` ` `` for strings/runes/enums and writes integers, floats, and booleans directly without casts.
+* `{{{ expr }}}`: Writes unescaped output (trusted HTML fragments). You can also wrap values in `temple.raw(s)` (`temple.Raw`), which outputs unescaped even inside `{{ ... }}`.
+* `safe_url(url, fallback := "")`: Allows `http:`, `https:`, `mailto:`, `tel:`, and relative URLs while blocking `javascript:`, `data:`, `vbscript:`, and control-character-obfuscated schemes.
 
-```odin
-// If statements start with a {% if condition %}, can then contain one or more {% elseif condition %}, then an optional {% else %}, and then an {% end %}.
-t := temple.compiled_inline(`{% if this.name == "Laytan" %}Cool Name!{% end %}`, struct{ name: string })
-t := temple.compiled_inline(`
+### Conditionals & Loops
+
+```twig
 {% if this.count == 0 %}
-    There are no items in your basket.
+	Empty
 {% elseif this.count == 1 %}
-    There is one item in your basket.
-{% elseif this.count > 100 %}
-    There are too many items in your basket.
+	One item
 {% else %}
-    There are {{ int(this.count) }} items in your basket.
+	{{ this.count }} items
 {% end %}
-`, struct{count: int})
+
+{% for item in this.items %}
+	<li>{{ item.name }}</li>
+{% end %}
 ```
 
-### For
+### Layouts (`extends`, `block`, `super`)
 
-```odin
-// For loops are started with a {% for expression %} and ended with an {% end %}.
-// They can contain any valid Odin loop that works on the `this` of the template.
-t := temple.compiled_inline(`{% for i in 0..<5 %} {{ int(i) }} {% end %}`, struct{})
-t := temple.compiled_inline(`{% for book in books %} {{ book.title }} {% end %}`, struct{ books: []struct{ title: string } })
+```twig
+<!-- base.temple.twig -->
+<html>
+	<title>{% block title %}App{% end %}</title>
+	<body>{% block body %}{% endblock %}</body>
+</html>
 ```
 
-### Embed
+```twig
+<!-- page.temple.twig -->
+{% extends "base.temple.twig" %}
+{% block title %}{% super %} - Home{% endblock %}
+{% block body %}<p>Welcome {{ this.user }}</p>{% end %}
+```
 
-```odin
-// Embed can be used to embed other templates into the current one, paths are relative to the current template (or the file that called `compiled_inline` with inline templates).
+### Embeds
 
-// The embedded template will have the same `this` as the current template by default.
-t := temple.compiled_inline(`{% embed "header.temple.twig" %}`, struct{})
+```twig
+{% embed "partials/header.temple.twig" %}
+{% embed "partials/card.temple.twig" with this.card %}
+```
 
-// Changing the `this` inside the embedded template can be done with the `with` keyword.
-t := temple.compiled_inline(`{% embed "header.temple.twig" with this.header %}` struct{ header: struct{ title: string } })
+### Macros & Imports
+
+```twig
+<!-- components.temple.twig -->
+{% macro badge(label: string, count: int) -%}
+<span class="badge">{{ label }}: {{ count }}</span>
+{%- end %}
+```
+
+```twig
+{% import "components.temple.twig" %}
+{% call badge("Inbox", this.unread) %}
+```
+
+### Comments & Whitespace Control
+
+* `{# compile-time comment #}` is stripped completely from generated Odin code.
+* Adding `-` inside any delimiter (`{{-`, `-}}`, `{{{-`, `-}}}`, `{%-`, `-%}`, `{#-`, `-#}`) trims adjacent whitespace and newlines.
+
+## Editor Support
+
+See [editors/README.md](editors/README.md) for Tree-sitter and filetype configuration snippets for Neovim, Helix, Zed, and VS Code.
+
+## Testing
+
+```sh
+odin test cli -disallow-do
+odin build cli -disallow-do -out:temple_cli.exe
+./temple_cli.exe tests -out:tests/generated_templates.odin -pkg:temple_tests -runtime:..
+odin test tests -disallow-do
+```

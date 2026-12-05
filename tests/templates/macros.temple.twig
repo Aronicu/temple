@@ -1,0 +1,5 @@
+{% import "components.temple.twig" -%}
+{% macro divider() -%}
+|
+{%- end -%}
+{%- call badge(this.name, this.count) -%}{%- call divider() -%}{%- call badge("ok", 2) -%}
