@@ -41,12 +41,12 @@ main :: proc() {
 
 print_usage :: proc() {
 	fmt.println("Usage:")
-	fmt.println("  temple_cli [root] -out:<file_or_dir> [-pkg:<name>] [-runtime:<import>] [-watch] [-poll-ms:<ms>]")
+	fmt.println("  temple_cli [dir] [-out:<file_or_dir>] [-pkg:<name>] [-runtime:<import>] [-watch] [-poll-ms:<ms>]")
 	fmt.println("")
 	fmt.println("Flags:")
-	fmt.println("  -root:<dir>        Project root to scan for Odin files (default: \".\")")
-	fmt.println("  -out:<path>        Output .odin file or directory (writes temple.odin if dir)")
-	fmt.println("  -pkg:<name>        Package declaration for generated file (default: <dir>_gen)")
+	fmt.println("  -root:<dir>        Template directory to scan (default: \".\")")
+	fmt.println("  -out:<path>        Output .odin file or directory (default: template dir, writes temple.odin if dir)")
+	fmt.println("  -pkg:<name>        Package declaration for generated file (default: inferred or <dir>_gen)")
 	fmt.println("  -runtime:<import>  Import path to temple runtime (default: \"temple\")")
 	fmt.println("  -watch             Watch for changes and re-transpile automatically")
 	fmt.println("  -poll-ms:<ms>      Watch polling interval in milliseconds (default: 250)")
@@ -149,7 +149,7 @@ parse_cli_args :: proc(args: []string) -> (cfg: CLI_Config, show_help: bool) {
 	}
 
 	if !has_out_flag {
-		cli_fatal("missing output path: pass -out:<file_or_dir>")
+		out_arg = cfg.root
 	}
 
 	is_dir_target := false
@@ -168,13 +168,13 @@ parse_cli_args :: proc(args: []string) -> (cfg: CLI_Config, show_help: bool) {
 		}
 		cfg.output_file = joined
 	} else {
-		cfg.output_file = out_arg
+		cfg.output_file = strings.clone(out_arg)
 	}
 
 	abs_out, aerr := os.get_absolute_path(cfg.output_file, context.allocator)
 	if aerr != nil {
 		cleaned, cerr := filepath.clean(cfg.output_file)
-		cfg.output_file_abs = cleaned if cerr == nil else cfg.output_file
+		cfg.output_file_abs = cleaned if cerr == nil else strings.clone(cfg.output_file)
 	} else {
 		cfg.output_file_abs = abs_out
 	}
@@ -192,6 +192,10 @@ parse_cli_args :: proc(args: []string) -> (cfg: CLI_Config, show_help: bool) {
 	}
 
 	return cfg, false
+}
+
+@(private)
+quiet_parser_handler :: proc(pos: tokenizer.Pos, msg: string, args: ..any) {
 }
 
 infer_package_name :: proc(dir_path: string, exclude_file_abs: string) -> string {
@@ -253,35 +257,92 @@ run_once :: proc(cfg: CLI_Config) -> (watched_files: [dynamic]string, ok: bool) 
 	error_list_init(&errs)
 	defer error_list_destroy(&errs)
 
-	scan_opts := Scan_Options{
-		root            = cfg.root,
-		target_pkg      = cfg.pkg_name,
-		output_file_abs = cfg.output_file_abs,
-		target_dir_abs  = cfg.target_dir_abs,
-	}
-
-	fmt.printf("looking for compile calls in %q\n", cfg.root)
-	scan := scan_compile_calls(scan_opts, &errs)
+	fmt.printf("scanning templates in %q\n", cfg.root)
+	scan := scan_templates({root = cfg.root}, &errs)
 	defer {
-		for p in scan.odin_files {
+		for e in scan.entries {
+			delete(e.name)
+			delete(e.fullpath)
+			delete(e.relpath)
+		}
+		delete(scan.entries)
+		for p in scan.all_files {
 			delete(p)
 		}
-		delete(scan.odin_files)
-		for c in scan.calls {
-			delete(c.pos.file)
-			switch ct in c.type {
-			case Call_Path:
-				delete(ct.fullpath)
-				delete(ct.relpath)
-			case Call_Inline:
-				delete(ct.template)
-			}
-		}
-		delete(scan.calls)
+		delete(scan.all_files)
 	}
 
-	for p in scan.odin_files {
+	for p in scan.all_files {
 		append(&watched_files, strings.clone(p))
+	}
+
+	env: Transpile_Env
+	transpile_env_init(&env, &errs, context.temp_allocator)
+
+	results := make([dynamic]Transpiled_Template, context.temp_allocator)
+	emitted_names := make(map[string]bool, context.temp_allocator)
+	has_dynamic := false
+	uses_strings := false
+	uses_rt := false
+	odin_imports := make([dynamic]Odin_Import, context.temp_allocator)
+	seen_bindings := make(map[string]Odin_Import, context.temp_allocator)
+
+	for entry in scan.entries {
+		res := transpile_template_entry(&env, entry, context.temp_allocator)
+		if res.status == .Skipped || res.status == .Error {
+			continue
+		}
+
+		append(&results, res)
+		emitted_names[res.name] = true
+
+		if res.status == .Dynamic {
+			has_dynamic = true
+			if res.uses_strings {
+				uses_strings = true
+			}
+			if res.uses_rt {
+				uses_rt = true
+			}
+			for imp in res.odin_imports {
+				if existing, exists := seen_bindings[imp.binding]; exists {
+					if existing.path != imp.path {
+						error_list_add(
+							&errs,
+							imp.file,
+							imp.line,
+							imp.col,
+							nil,
+							"conflicting import alias %q: %q vs %q",
+							imp.binding,
+							existing.path,
+							imp.path,
+						)
+					}
+					continue
+				}
+				seen_bindings[imp.binding] = imp
+				append(&odin_imports, imp)
+			}
+		}
+	}
+
+	seen_watched := make(map[string]bool, context.temp_allocator)
+	for p in watched_files {
+		seen_watched[normalize_file_key(p, context.temp_allocator)] = true
+	}
+	for path in env.loaded_files {
+		k := normalize_file_key(path, context.temp_allocator)
+		if !(k in seen_watched) {
+			seen_watched[k] = true
+			append(&watched_files, strings.clone(path))
+		}
+	}
+
+	if len(errs.items) > 0 {
+		error_list_print(&errs)
+		fmt.eprintf("found %i template(s) with %i error(s); output file was not updated\n", len(scan.entries), len(errs.items))
+		return watched_files, false
 	}
 
 	b: strings.Builder
@@ -289,36 +350,47 @@ run_once :: proc(cfg: CLI_Config) -> (watched_files: [dynamic]string, ok: bool) 
 	defer strings.builder_destroy(&b)
 	w := strings.to_writer(&b)
 
-	env: Transpile_Env
-	transpile_env_init(&env, &errs, context.temp_allocator)
+	io.write_string(w, "/* This file is generated by temple - DO NOT EDIT! */\n\n")
+	fmt.wprintf(w, "package %s\n", cfg.pkg_name)
 
-	write_generated_file_header(w, cfg)
+	emit_Raw := has_dynamic && !("Raw" in emitted_names)
+	emit_raw := has_dynamic && !("raw" in emitted_names)
+	emit_safe_url := has_dynamic && !("safe_url" in emitted_names)
+	need_rt := uses_rt || emit_Raw || emit_raw || emit_safe_url
 
-	good_calls := 0
-	for c in scan.calls {
-		call_buf: strings.Builder
-		strings.builder_init(&call_buf, context.temp_allocator)
-		call_w := strings.to_writer(&call_buf)
-
-		if transpile_compile_call(call_w, &env, c, context.temp_allocator) {
-			if good_calls > 0 {
-				io.write_string(w, " else ")
+	if uses_strings || need_rt || len(odin_imports) > 0 {
+		io.write_string(w, "\n")
+		if uses_strings {
+			fmt.wprintf(w, "import %s \"core:strings\"\n", PKG_STRINGS)
+		}
+		if need_rt {
+			fmt.wprintf(w, "import %s %q\n", PKG_RT, cfg.runtime_import)
+		}
+		for imp in odin_imports {
+			if len(imp.alias) > 0 {
+				fmt.wprintf(w, "import %s %s\n", imp.alias, imp.quoted_path)
+			} else {
+				fmt.wprintf(w, "import %s\n", imp.quoted_path)
 			}
-			io.write_string(w, strings.to_string(call_buf))
-			good_calls += 1
 		}
 	}
 
-	write_generated_file_footer(w, good_calls > 0)
-
-	for path in env.loaded_files {
-		append(&watched_files, strings.clone(path))
+	if emit_Raw || emit_raw || emit_safe_url {
+		io.write_string(w, "\n")
+		if emit_Raw {
+			io.write_string(w, "Raw :: __temple_rt.Raw\n")
+		}
+		if emit_raw {
+			io.write_string(w, "raw :: __temple_rt.raw\n")
+		}
+		if emit_safe_url {
+			io.write_string(w, "safe_url :: __temple_rt.safe_url\n")
+		}
 	}
 
-	if len(errs.items) > 0 {
-		error_list_print(&errs)
-		fmt.eprintf("found %i compile calls with %i error(s); output file was not updated\n", len(scan.calls), len(errs.items))
-		return watched_files, false
+	for res in results {
+		io.write_string(w, "\n")
+		io.write_string(w, res.code)
 	}
 
 	out_dir := os.dir(cfg.output_file_abs)
@@ -347,27 +419,6 @@ run_once :: proc(cfg: CLI_Config) -> (watched_files: [dynamic]string, ok: bool) 
 		}
 	}
 
-	fmt.printf("found %i compile calls of which %i were successfully compiled\n", len(scan.calls), good_calls)
+	fmt.printf("transpiled %i template(s)\n", len(results))
 	return watched_files, true
-}
-
-write_generated_file_header :: proc(w: io.Writer, cfg: CLI_Config) {
-	io.write_string(w, "/* This file is generated by temple - DO NOT EDIT! */\n\n")
-	fmt.wprintf(w, "package %s\n\n", cfg.pkg_name)
-	io.write_string(w, "import __temple_io \"core:io\"\n")
-	fmt.wprintf(w, "import __temple_rt %q\n", cfg.runtime_import)
-
-	io.write_string(w, "\ncompiled_inline :: compiled\n\n")
-	io.write_string(w, "compiled :: proc($path: string, $T: typeid) -> __temple_rt.Compiled(T) {\n")
-	io.write_string(w, "\tRaw :: __temple_rt.Raw\n")
-	io.write_string(w, "\traw :: __temple_rt.raw\n")
-	io.write_string(w, "\tsafe_url :: __temple_rt.safe_url\n\n")
-}
-
-write_generated_file_footer :: proc(w: io.Writer, has_calls: bool) {
-	if has_calls {
-		io.write_string(w, " else {\n\t\t#panic(\"undefined template \\\"\" + path + \"\\\" did you run the temple transpiler?\")\n\t}\n}\n")
-	} else {
-		io.write_string(w, "\t#panic(\"undefined template \\\"\" + path + \"\\\" did you run the temple transpiler?\")\n}\n")
-	}
 }

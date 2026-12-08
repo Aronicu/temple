@@ -1,6 +1,7 @@
+{% params rows: []int -%}
 {# start comment -#}
 <div>
-{%- for row in this.rows -%}
+{%- for row in rows -%}
   [
   {%- if row == 0 -%}
     zero

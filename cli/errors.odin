@@ -5,7 +5,6 @@ import "core:mem"
 import "core:strings"
 
 Trace_Kind :: enum {
-	Call_Site,
 	Extends,
 	Embed,
 	Import,
@@ -96,8 +95,6 @@ error_list_print :: proc(list: ^Error_List) {
 		#reverse for frame in item.trace {
 			label: string
 			switch frame.kind {
-			case .Call_Site:
-				label = "called from"
 			case .Extends:
 				label = "extended from"
 			case .Embed:

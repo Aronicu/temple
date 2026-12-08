@@ -1,3 +1,4 @@
-{% extends "layout_mid.temple.twig" %}
-{% block title %}{% super %} | {{ this.page_title }}{% endblock %}
-{% block inner %}{% embed "embed_child.temple.twig" with this.child %}{% end %}
+{% extends "_layout_mid.temple.twig" %}
+{% params page_title: string, child: Child_Data %}
+{% block title %}{% super %} | {{ page_title }}{% endblock %}
+{% block inner %}{% embed "_embed_child.temple.twig" with child %}{% end %}

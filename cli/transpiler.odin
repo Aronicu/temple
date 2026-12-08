@@ -10,11 +10,36 @@ import "core:strings"
 
 ws :: io.write_string
 
-// Identifiers used in the transpiled output.
-PKG_IO  :: "__temple_io"
-ARG_W   :: "__temple_w"
-RET_N   :: "__temple_n"
-RET_ERR :: "__temple_err"
+PKG_STRINGS :: "__temple_strings"
+PKG_RT      :: "__temple_rt"
+VAR_BUILDER :: "__temple_builder"
+ARG_B       :: "__temple_b"
+
+Odin_Import :: struct {
+	alias:       string,
+	path:        string,
+	quoted_path: string,
+	binding:     string,
+	file:        string,
+	line:        int,
+	col:         int,
+}
+
+Transpile_Status :: enum {
+	Error,
+	Skipped,
+	Static,
+	Dynamic,
+}
+
+Transpiled_Template :: struct {
+	status:       Transpile_Status,
+	name:         string,
+	code:         string,
+	uses_strings: bool,
+	uses_rt:      bool,
+	odin_imports: [dynamic]Odin_Import,
+}
 
 Transpile_Env :: struct {
 	allocator:    mem.Allocator,
@@ -51,6 +76,7 @@ Transpiler :: struct {
 	indent:        string,
 	indented:      int,
 	approx_bytes:  int,
+	uses_rt:       bool,
 	env:           ^Transpile_Env,
 	current_file:  string,
 	block_chains:  map[string][dynamic]Block_Layer,
@@ -58,6 +84,7 @@ Transpiler :: struct {
 	macros:        map[string]Macro_Def,
 	macro_order:   [dynamic]string,
 	macro_approx:  map[string]int,
+	odin_imports:  [dynamic]Odin_Import,
 }
 
 transpile_env_init :: proc(
@@ -166,6 +193,19 @@ load_template_file :: proc(
 	return templ, abs_path, true
 }
 
+init_transpiler :: proc(t: ^Transpiler, env: ^Transpile_Env, file: string, allocator: mem.Allocator) {
+	t.allocator = allocator
+	t.indent = "\t"
+	t.env = env
+	t.current_file = file
+	t.block_chains = make(map[string][dynamic]Block_Layer, allocator)
+	t.active_blocks = make([dynamic]Active_Block, allocator)
+	t.macros = make(map[string]Macro_Def, allocator)
+	t.macro_order = make([dynamic]string, allocator)
+	t.macro_approx = make(map[string]int, allocator)
+	t.odin_imports = make([dynamic]Odin_Import, allocator)
+}
+
 indent :: proc(t: ^Transpiler) {
 	t.indented += 1
 }
@@ -185,151 +225,269 @@ write_indent :: proc(t: ^Transpiler) {
 	}
 }
 
-transpile_compile_call :: proc(
-	w: io.Writer,
-	env: ^Transpile_Env,
-	call: Compile_Call,
-	allocator := context.temp_allocator,
-) -> bool {
-	identifier: string
-	file: string
-	templ: Template
-
-	switch ct in call.type {
-	case Call_Path:
-		identifier = ct.relpath
-		loaded, abs_path, ok := load_template_file(
-			env,
-			ct.fullpath,
-			call.pos.file,
-			call.pos.line,
-			call.pos.column,
-		)
-		if !ok {
-			return false
-		}
-		templ = loaded
-		file = abs_path
-	case Call_Inline:
-		identifier = ct.template
-		abs_call_file, aerr := os.get_absolute_path(call.pos.file, env.allocator)
-		file = abs_call_file if aerr == nil else call.pos.file
-
-		p: Parser
-		parser_init(&p, transmute([]byte)ct.template, allocator)
-		templ = parse(&p)
-		if err, has_err := templ.err.?; has_err {
-			error_list_add(
-				env.errs,
-				file,
-				err.pos.line + 1,
-				err.pos.col + 1,
-				env.trace[:],
-				"inline template error (called at %s:%i:%i): %s",
-				call.pos.file,
-				call.pos.line,
-				call.pos.column,
-				err.msg,
-			)
-			return false
-		}
+is_template_import :: proc(node: ^Node_Import) -> bool {
+	if node.alias != nil {
+		return false
 	}
-
-	append(&env.trace, Trace_Frame{
-		kind = .Call_Site,
-		file = call.pos.file,
-		line = call.pos.line,
-		col  = call.pos.column,
-	})
-	defer pop(&env.trace)
-
-	is_file_backed := false
-	if _, is_path := call.type.(Call_Path); is_path {
-		is_file_backed = true
+	unquoted, _, uerr := strconv.unquote_string(node.path.value, context.temp_allocator)
+	if uerr != nil {
+		return false
 	}
-
-	key := normalize_file_key(file, context.temp_allocator)
-	if is_file_backed {
-		env.active_files[key] = true
-	}
-	defer if is_file_backed {
-		delete_key(&env.active_files, key)
-	}
-
-	t: Transpiler
-	t.allocator = allocator
-	t.w = w
-	t.indent = "\t"
-	t.env = env
-	t.current_file = file
-	t.block_chains = make(map[string][dynamic]Block_Layer, allocator)
-	t.active_blocks = make([dynamic]Active_Block, allocator)
-	t.macros = make(map[string]Macro_Def, allocator)
-	t.macro_order = make([dynamic]string, allocator)
-	t.macro_approx = make(map[string]int, allocator)
-
-	indent(&t)
-	write_indent(&t)
-	ws(t.w, "when path == ")
-	io.write_quoted_string(t.w, identifier)
-	ws(t.w, " {")
-
-	indent(&t)
-	write_newline(&t)
-	ws(t.w, "return {")
-
-	indent(&t)
-	write_newline(&t)
-	fmt.wprintf(t.w, "with = proc(%s: %s.Writer, this: T) -> (%s: int, %s: %s.Error) {{", ARG_W, PKG_IO, RET_N, RET_ERR, PKG_IO)
-
-	indent(&t)
-	write_newline(&t)
-
-	err_before := len(env.errs.items)
-	transpile_resolved_template(&t, templ, file, true)
-
-	ws(t.w, "return")
-
-	dedent(&t)
-	write_newline(&t)
-	ws(t.w, "}, ")
-
-	write_newline(&t)
-	ws(t.w, "approx_bytes = ")
-	io.write_int(t.w, t.approx_bytes)
-	ws(t.w, ",")
-
-	dedent(&t)
-	write_newline(&t)
-	ws(t.w, "}")
-
-	dedent(&t)
-	write_newline(&t)
-	ws(t.w, "}")
-
-	return len(env.errs.items) == err_before
+	return strings.contains(unquoted, ".temple") || strings.has_suffix(unquoted, ".twig") || strings.has_suffix(unquoted, ".html")
 }
 
-@(private)
-transpile_resolved_template :: proc(
+is_macro_only_template :: proc(templ: Template) -> bool {
+	has_macro := false
+	for node in templ.content {
+		switch d in node.derived {
+		case ^Node_Macro:
+			has_macro = true
+		case ^Node_Import:
+		case ^Node_Text:
+			if strings.trim_space(d.text.value) != "" {
+				return false
+			}
+		case ^Node_Output, ^Node_If, ^Node_For, ^Node_Embed, ^Node_Extends, ^Node_Block, ^Node_Super, ^Node_Call, ^Node_Params:
+			return false
+		}
+	}
+	return has_macro
+}
+
+strip_outer_parens :: proc(raw: string) -> string {
+	s := strings.trim_space(raw)
+	if len(s) < 2 || s[0] != '(' || s[len(s) - 1] != ')' {
+		return s
+	}
+
+	depth := 0
+	in_quote: byte = 0
+	escaped := false
+
+	for i := 0; i < len(s); i += 1 {
+		c := s[i]
+		if in_quote != 0 {
+			if in_quote == '`' {
+				if c == '`' {
+					in_quote = 0
+				}
+			} else {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == in_quote {
+					in_quote = 0
+				}
+			}
+			continue
+		}
+
+		if c == '"' || c == '\'' || c == '`' {
+			in_quote = c
+			continue
+		}
+
+		if c == '(' {
+			depth += 1
+		} else if c == ')' {
+			depth -= 1
+			if depth == 0 && i < len(s) - 1 {
+				return s
+			}
+		}
+	}
+
+	if depth == 0 {
+		return strings.trim_space(s[1:len(s) - 1])
+	}
+	return s
+}
+
+clean_params_string :: proc(raw: string) -> string {
+	s := strip_outer_parens(raw)
+	s = strings.trim_right(s, " \t\r\n,")
+	return strings.trim_space(s)
+}
+
+params_has_name :: proc(params: string, target: string) -> bool {
+	if len(params) == 0 {
+		return false
+	}
+
+	depth := 0
+	in_quote: byte = 0
+	escaped := false
+	seg_start := 0
+
+	for i := 0; i <= len(params); i += 1 {
+		at_end := i == len(params)
+		c: byte = 0 if at_end else params[i]
+
+		if !at_end && in_quote != 0 {
+			if in_quote == '`' {
+				if c == '`' {
+					in_quote = 0
+				}
+			} else {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == in_quote {
+					in_quote = 0
+				}
+			}
+			continue
+		}
+
+		if !at_end {
+			if c == '"' || c == '\'' || c == '`' {
+				in_quote = c
+				continue
+			}
+			if c == '(' || c == '[' || c == '{' {
+				depth += 1
+				continue
+			}
+			if c == ')' || c == ']' || c == '}' {
+				if depth > 0 {
+					depth -= 1
+				}
+				continue
+			}
+		}
+
+		if at_end || (c == ',' && depth == 0) {
+			seg := strings.trim_space(params[seg_start:i])
+			seg_start = i + 1
+			if len(seg) == 0 {
+				continue
+			}
+
+			colon_idx := -1
+			d2 := 0
+			q2: byte = 0
+			esc2 := false
+			for j := 0; j < len(seg); j += 1 {
+				sc := seg[j]
+				if q2 != 0 {
+					if q2 == '`' {
+						if sc == '`' {
+							q2 = 0
+						}
+					} else {
+						if esc2 {
+							esc2 = false
+						} else if sc == '\\' {
+							esc2 = true
+						} else if sc == q2 {
+							q2 = 0
+						}
+					}
+					continue
+				}
+				if sc == '"' || sc == '\'' || sc == '`' {
+					q2 = sc
+					continue
+				}
+				if sc == '(' || sc == '[' || sc == '{' {
+					d2 += 1
+					continue
+				}
+				if sc == ')' || sc == ']' || sc == '}' {
+					if d2 > 0 {
+						d2 -= 1
+					}
+					continue
+				}
+				if sc == ':' && d2 == 0 {
+					colon_idx = j
+					break
+				}
+			}
+
+			lhs := seg if colon_idx < 0 else seg[:colon_idx]
+			lhs = strings.trim_space(lhs)
+			if strings.has_prefix(lhs, "using ") || strings.has_prefix(lhs, "using\t") {
+				lhs = strings.trim_space(lhs[5:])
+			}
+			if lhs == target {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+write_odin_string_const :: proc(w: io.Writer, content: string) {
+	if strings.index_byte(content, '\r') >= 0 || strings.index_byte(content, 0) >= 0 {
+		io.write_quoted_string(w, content)
+		return
+	}
+
+	if strings.index_byte(content, '`') < 0 {
+		io.write_byte(w, '`')
+		ws(w, content)
+		io.write_byte(w, '`')
+		return
+	}
+
+	first := true
+	i := 0
+	for i < len(content) {
+		if !first {
+			ws(w, " + ")
+		}
+		first = false
+
+		if content[i] == '`' {
+			io.write_byte(w, '"')
+			for i < len(content) && content[i] == '`' {
+				io.write_byte(w, '`')
+				i += 1
+			}
+			io.write_byte(w, '"')
+		} else {
+			start := i
+			for i < len(content) && content[i] != '`' {
+				i += 1
+			}
+			io.write_byte(w, '`')
+			ws(w, content[start:i])
+			io.write_byte(w, '`')
+		}
+	}
+
+	if first {
+		ws(w, "``")
+	}
+}
+
+cleanup_layout_chain :: proc(env: ^Transpile_Env, pushed_keys: [dynamic]string, pushed_traces: int) {
+	for _ in 0 ..< pushed_traces {
+		pop(&env.trace)
+	}
+	for k in pushed_keys {
+		delete_key(&env.active_files, k)
+	}
+}
+
+resolve_layout_chain :: proc(
 	t: ^Transpiler,
 	templ: Template,
 	file: string,
-	emit_macros: bool,
+) -> (
+	layers: [dynamic]Layout_Layer,
+	pushed_keys: [dynamic]string,
+	pushed_traces: int,
+	params_str: string,
+	ok: bool,
 ) {
-	layers := make([dynamic]Layout_Layer, t.allocator)
+	layers = make([dynamic]Layout_Layer, t.allocator)
 	append(&layers, Layout_Layer{templ = templ, file = file})
-
-	pushed_keys := make([dynamic]string, t.allocator)
-	pushed_traces := 0
-	defer {
-		for _ in 0 ..< pushed_traces {
-			pop(&t.env.trace)
-		}
-		for k in pushed_keys {
-			delete_key(&t.env.active_files, k)
-		}
-	}
+	pushed_keys = make([dynamic]string, t.allocator)
 
 	curr_templ := templ
 	curr_file := file
@@ -412,7 +570,7 @@ transpile_resolved_template :: proc(
 		newly_declared := make([dynamic]string, t.allocator)
 		for node in layer.templ.content {
 			switch d in node.derived {
-			case ^Node_Extends, ^Node_Macro, ^Node_Import:
+			case ^Node_Extends, ^Node_Macro, ^Node_Import, ^Node_Params:
 			case ^Node_Text:
 				if strings.trim_space(d.text.value) != "" {
 					error_list_add(
@@ -518,21 +676,226 @@ transpile_resolved_template :: proc(
 
 	register_root_blocks(t, root_layer.templ.content[:], root_layer.file)
 
+	param_parts := make([dynamic]string, t.allocator)
 	#reverse for layer in layers {
 		collect_macros_and_imports(t, layer.templ, layer.file)
+		for node in layer.templ.content {
+			if pnode, is_params := node.derived.(^Node_Params); is_params {
+				cleaned := clean_params_string(pnode.params.value)
+				if len(cleaned) > 0 {
+					append(&param_parts, cleaned)
+				}
+			}
+		}
 	}
 
-	if emit_macros {
-		emit_all_macros(t)
+	if len(param_parts) > 0 {
+		params_str = strings.join(param_parts[:], ", ", t.allocator)
+	}
+	ok = true
+	return
+}
+
+try_fold_static :: proc(t: ^Transpiler, nodes: []Node, file: string, out: ^strings.Builder) -> bool {
+	for node in nodes {
+		switch d in node.derived {
+		case ^Node_Text:
+			strings.write_string(out, d.text.value)
+		case ^Node_Extends, ^Node_Import, ^Node_Macro, ^Node_Params:
+			continue
+		case ^Node_Block:
+			chain, ok := t.block_chains[d.name.value]
+			if !ok || len(chain) == 0 {
+				continue
+			}
+			append(&t.active_blocks, Active_Block{name = d.name.value, depth = 0})
+			folded := try_fold_static(t, chain[0].node.body[:], chain[0].file, out)
+			pop(&t.active_blocks)
+			if !folded {
+				return false
+			}
+		case ^Node_Super:
+			if len(t.active_blocks) == 0 {
+				return false
+			}
+			top := t.active_blocks[len(t.active_blocks) - 1]
+			chain, ok := t.block_chains[top.name]
+			next_depth := top.depth + 1
+			if !ok || next_depth >= len(chain) {
+				return false
+			}
+			append(&t.active_blocks, Active_Block{name = top.name, depth = next_depth})
+			folded := try_fold_static(t, chain[next_depth].node.body[:], chain[next_depth].file, out)
+			pop(&t.active_blocks)
+			if !folded {
+				return false
+			}
+		case ^Node_Embed:
+			if d.with != nil {
+				return false
+			}
+			child_path, rok := resolve_relative_template(file, d.path.value, t.allocator)
+			if !rok {
+				return false
+			}
+			child_key := normalize_file_key(child_path, t.allocator)
+			if child_key in t.env.active_files {
+				return false
+			}
+			append(&t.env.trace, Trace_Frame{
+				kind = .Embed,
+				file = file,
+				line = d.open.pos.line + 1,
+				col  = d.open.pos.col + 1,
+			})
+			t.env.active_files[child_key] = true
+
+			child_templ, child_abs, lok := load_template_file(
+				t.env,
+				child_path,
+				file,
+				d.path.pos.line + 1,
+				d.path.pos.col + 1,
+			)
+			folded := false
+			if lok {
+				sub: Transpiler
+				init_transpiler(&sub, t.env, child_abs, t.allocator)
+				err_before := len(t.env.errs.items)
+				child_layers, pushed_keys, pushed_traces, child_params, chain_ok := resolve_layout_chain(&sub, child_templ, child_abs)
+				if chain_ok && len(t.env.errs.items) == err_before && len(child_params) == 0 {
+					child_root := child_layers[len(child_layers) - 1]
+					folded = try_fold_static(&sub, child_root.templ.content[:], child_root.file, out)
+				}
+				cleanup_layout_chain(t.env, pushed_keys, pushed_traces)
+			}
+
+			delete_key(&t.env.active_files, child_key)
+			pop(&t.env.trace)
+			if !folded {
+				return false
+			}
+		case ^Node_Output, ^Node_If, ^Node_For, ^Node_Call:
+			return false
+		}
+	}
+	return true
+}
+
+transpile_template_entry :: proc(
+	env: ^Transpile_Env,
+	entry: Template_Entry,
+	allocator := context.temp_allocator,
+) -> (
+	res: Transpiled_Template,
+) {
+	res.name = entry.name
+
+	templ, abs_path, ok := load_template_file(env, entry.fullpath, entry.fullpath, 0, 0)
+	if !ok {
+		res.status = .Error
+		return
 	}
 
-	prev_file := t.current_file
+	if is_macro_only_template(templ) {
+		res.status = .Skipped
+		return
+	}
+
+	key := normalize_file_key(abs_path, context.temp_allocator)
+	env.active_files[key] = true
+	defer delete_key(&env.active_files, key)
+
+	t: Transpiler
+	init_transpiler(&t, env, abs_path, allocator)
+
+	err_before := len(env.errs.items)
+	layers, pushed_keys, pushed_traces, params_str, chain_ok := resolve_layout_chain(&t, templ, abs_path)
+	defer cleanup_layout_chain(env, pushed_keys, pushed_traces)
+
+	if !chain_ok || len(env.errs.items) > err_before {
+		res.status = .Error
+		return
+	}
+
+	root_layer := layers[len(layers) - 1]
+
+	if len(params_str) == 0 {
+		static_buf: strings.Builder
+		strings.builder_init(&static_buf, allocator)
+		if try_fold_static(&t, root_layer.templ.content[:], root_layer.file, &static_buf) {
+			if len(env.errs.items) > err_before {
+				res.status = .Error
+				return
+			}
+			const_buf: strings.Builder
+			strings.builder_init(&const_buf, allocator)
+			cw := strings.to_writer(&const_buf)
+			ws(cw, entry.name)
+			ws(cw, " :: ")
+			write_odin_string_const(cw, strings.to_string(static_buf))
+			ws(cw, "\n")
+
+			res.status = .Static
+			res.code = strings.to_string(const_buf)
+			return
+		}
+		if len(env.errs.items) > err_before {
+			res.status = .Error
+			return
+		}
+	}
+
+	body_buf: strings.Builder
+	strings.builder_init(&body_buf, allocator)
+	t.w = strings.to_writer(&body_buf)
+	t.indented = 1
+
+	emit_all_macros(&t)
+
 	t.current_file = root_layer.file
-	defer t.current_file = prev_file
-
 	for node in root_layer.templ.content {
-		transpile_node(t, node)
+		transpile_node(&t, node)
 	}
+
+	if len(env.errs.items) > err_before {
+		res.status = .Error
+		return
+	}
+
+	proc_buf: strings.Builder
+	strings.builder_init(&proc_buf, allocator)
+	pw := strings.to_writer(&proc_buf)
+
+	if len(params_str) == 0 {
+		fmt.wprintf(pw, "%s :: proc(allocator := context.allocator) -> string {{\n", entry.name)
+	} else if params_has_name(params_str, "allocator") {
+		fmt.wprintf(pw, "%s :: proc(%s) -> string {{\n", entry.name, params_str)
+	} else {
+		fmt.wprintf(pw, "%s :: proc(%s, allocator := context.allocator) -> string {{\n", entry.name, params_str)
+	}
+
+	body_str := strings.to_string(body_buf)
+	if len(body_str) == 0 {
+		ws(pw, "\treturn \"\"\n}\n")
+		res.uses_strings = false
+	} else {
+		fmt.wprintf(pw, "\t%s := %s.builder_make_len_cap(0, %i, allocator)\n", VAR_BUILDER, PKG_STRINGS, t.approx_bytes)
+		fmt.wprintf(pw, "\t%s := &%s\n", ARG_B, VAR_BUILDER)
+		ws(pw, "\t")
+		ws(pw, strings.trim_right(body_str, " \t"))
+		if !strings.has_suffix(body_str, "\n") {
+			ws(pw, "\n")
+		}
+		fmt.wprintf(pw, "\treturn %s.to_string(%s)\n}}\n", PKG_STRINGS, VAR_BUILDER)
+		res.uses_strings = true
+	}
+
+	res.status = .Dynamic
+	res.code = strings.to_string(proc_buf)
+	res.uses_rt = t.uses_rt
+	res.odin_imports = t.odin_imports
+	return
 }
 
 @(private)
@@ -649,55 +1012,86 @@ collect_macros_and_imports :: proc(t: ^Transpiler, templ: Template, file: string
 	for node in templ.content {
 		#partial switch d in node.derived {
 		case ^Node_Import:
-			imp_path, rok := resolve_relative_template(file, d.path.value, t.allocator)
-			if !rok {
-				error_list_add(
-					t.env.errs,
-					file,
-					d.open.pos.line + 1,
-					d.open.pos.col + 1,
-					t.env.trace[:],
-					"invalid import path %s",
-					d.path.value,
-				)
-				continue
-			}
+			if is_template_import(d) {
+				imp_path, rok := resolve_relative_template(file, d.path.value, t.allocator)
+				if !rok {
+					error_list_add(
+						t.env.errs,
+						file,
+						d.open.pos.line + 1,
+						d.open.pos.col + 1,
+						t.env.trace[:],
+						"invalid import path %s",
+						d.path.value,
+					)
+					continue
+				}
 
-			imp_key := normalize_file_key(imp_path, t.allocator)
-			if imp_key in t.env.active_files {
-				error_list_add(
-					t.env.errs,
-					file,
-					d.open.pos.line + 1,
-					d.open.pos.col + 1,
-					t.env.trace[:],
-					"cyclic template import detected for %q",
+				imp_key := normalize_file_key(imp_path, t.allocator)
+				if imp_key in t.env.active_files {
+					error_list_add(
+						t.env.errs,
+						file,
+						d.open.pos.line + 1,
+						d.open.pos.col + 1,
+						t.env.trace[:],
+						"cyclic template import detected for %q",
+						imp_path,
+					)
+					continue
+				}
+
+				append(&t.env.trace, Trace_Frame{
+					kind = .Import,
+					file = file,
+					line = d.open.pos.line + 1,
+					col  = d.open.pos.col + 1,
+				})
+				t.env.active_files[imp_key] = true
+
+				imp_templ, imp_abs, lok := load_template_file(
+					t.env,
 					imp_path,
+					file,
+					d.open.pos.line + 1,
+					d.open.pos.col + 1,
 				)
-				continue
+				if lok {
+					collect_macros_and_imports(t, imp_templ, imp_abs)
+				}
+
+				delete_key(&t.env.active_files, imp_key)
+				pop(&t.env.trace)
+			} else {
+				unquoted, _, uerr := strconv.unquote_string(d.path.value, t.allocator)
+				if uerr != nil {
+					error_list_add(
+						t.env.errs,
+						file,
+						d.open.pos.line + 1,
+						d.open.pos.col + 1,
+						t.env.trace[:],
+						"invalid import path %s",
+						d.path.value,
+					)
+					continue
+				}
+				alias_str := ""
+				binding := import_last_segment(unquoted)
+				if al, has_alias := d.alias.?; has_alias {
+					alias_str = al.value
+					binding = al.value
+				}
+				append(&t.odin_imports, Odin_Import{
+					alias       = alias_str,
+					path        = unquoted,
+					quoted_path = d.path.value,
+					binding     = binding,
+					file        = file,
+					line        = d.open.pos.line + 1,
+					col         = d.open.pos.col + 1,
+				})
 			}
-
-			append(&t.env.trace, Trace_Frame{
-				kind = .Import,
-				file = file,
-				line = d.open.pos.line + 1,
-				col  = d.open.pos.col + 1,
-			})
-			t.env.active_files[imp_key] = true
-
-			imp_templ, imp_abs, lok := load_template_file(
-				t.env,
-				imp_path,
-				file,
-				d.open.pos.line + 1,
-				d.open.pos.col + 1,
-			)
-			if lok {
-				collect_macros_and_imports(t, imp_templ, imp_abs)
-			}
-
-			delete_key(&t.env.active_files, imp_key)
-			pop(&t.env.trace)
 
 		case ^Node_Macro:
 			if d.name.value in seen_in_file {
@@ -726,37 +1120,26 @@ emit_all_macros :: proc(t: ^Transpiler) {
 	saved_approx := t.approx_bytes
 	for name in t.macro_order {
 		def := t.macros[name]
-		params_trimmed := strings.trim_space(def.node.params.value)
-		inner := ""
-		if len(params_trimmed) >= 2 {
-			inner = strings.trim_space(params_trimmed[1:len(params_trimmed) - 1])
-		}
+		inner := clean_params_string(def.node.params.value)
 
 		if len(inner) > 0 {
 			fmt.wprintf(
 				t.w,
-				"__temple_macro_%s :: proc(%s: %s.Writer, %s) -> (%s: int, %s: %s.Error) {{",
+				"__temple_macro_%s :: proc(%s: ^%s.Builder, %s) {{",
 				name,
-				ARG_W,
-				PKG_IO,
+				ARG_B,
+				PKG_STRINGS,
 				inner,
-				RET_N,
-				RET_ERR,
-				PKG_IO,
 			)
 		} else {
 			fmt.wprintf(
 				t.w,
-				"__temple_macro_%s :: proc(%s: %s.Writer) -> (%s: int, %s: %s.Error) {{",
+				"__temple_macro_%s :: proc(%s: ^%s.Builder) {{",
 				name,
-				ARG_W,
-				PKG_IO,
-				RET_N,
-				RET_ERR,
-				PKG_IO,
+				ARG_B,
+				PKG_STRINGS,
 			)
 		}
-		transpile_loc(t, def.node.open.pos)
 		indent(t)
 		write_newline(t)
 
@@ -771,7 +1154,6 @@ emit_all_macros :: proc(t: ^Transpiler) {
 
 		t.current_file = prev_file
 
-		ws(t.w, "return")
 		dedent(t)
 		write_newline(t)
 		ws(t.w, "}")
@@ -806,34 +1188,32 @@ transpile_node :: proc(t: ^Transpiler, node: Node) {
 	case ^Node_Call:
 		transpile_call(t, d)
 		write_newline(t)
-	case ^Node_Extends, ^Node_Macro, ^Node_Import:
+	case ^Node_Extends, ^Node_Macro, ^Node_Import, ^Node_Params:
 	}
 }
 
 transpile_text :: proc(t: ^Transpiler, node: ^Node_Text) {
 	t.approx_bytes += len(node.text.value)
 
-	fmt.wprintf(t.w, "%s += %s.write_string(%s, ", RET_N, PKG_IO, ARG_W)
+	fmt.wprintf(t.w, "%s.write_string(%s, ", PKG_STRINGS, ARG_B)
 	io.write_quoted_string(t.w, node.text.value)
-	ws(t.w, ") or_return")
-	transpile_loc(t, node.text.pos)
+	ws(t.w, ")")
 }
 
 transpile_output :: proc(t: ^Transpiler, node: ^Node_Output) {
 	t.approx_bytes += 10
+	t.uses_rt = true
 
-	ws(t.w, RET_N)
-	ws(t.w, " += __temple_rt.")
+	ws(t.w, PKG_RT)
 	if node.raw {
-		ws(t.w, "write_raw(")
+		ws(t.w, ".write_raw(")
 	} else {
-		ws(t.w, "write_escaped(")
+		ws(t.w, ".write_escaped(")
 	}
-	ws(t.w, ARG_W)
+	ws(t.w, ARG_B)
 	ws(t.w, ", ")
 	ws(t.w, strings.trim_space(node.expression.value))
-	ws(t.w, ") or_return")
-	transpile_loc(t, node.open.pos)
+	ws(t.w, ")")
 }
 
 transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
@@ -841,7 +1221,6 @@ transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
 	ws(t.w, strings.trim_space(node._if.start.expr.?.value))
 
 	ws(t.w, " {")
-	transpile_loc(t, node._if.start.open.pos)
 	indent(t)
 	write_newline(t)
 
@@ -863,7 +1242,6 @@ transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
 		ws(t.w, " else if ")
 		ws(t.w, strings.trim_space(elsef.start.expr.?.value))
 		ws(t.w, " {")
-		transpile_loc(t, elsef.start.open.pos)
 		indent(t)
 		write_newline(t)
 
@@ -875,7 +1253,8 @@ transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
 		write_newline(t)
 		ws(t.w, "}")
 
-		// Check if this is the biggest branch in the if statement, and set max approx accordingly.
+		// TODO-UPDATE-COMMENT: Keep max approx calculation consistent across branches.
+		//---
 		approx_elseif := t.approx_bytes - approx_start
 		t.approx_bytes = approx_start
 		max_approx_bytes = max(max_approx_bytes, approx_elseif)
@@ -883,7 +1262,6 @@ transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
 
 	if els, ok := node._else.?; ok {
 		ws(t.w, " else {")
-		transpile_loc(t, els.start.open.pos)
 
 		indent(t)
 		write_newline(t)
@@ -892,7 +1270,6 @@ transpile_if :: proc(t: ^Transpiler, node: ^Node_If) {
 			transpile_node(t, n)
 		}
 
-		// Check if this is the biggest branch in the if statement, and set max approx accordingly.
 		approx_else := t.approx_bytes - approx_start
 		t.approx_bytes = approx_start
 		max_approx_bytes = max(max_approx_bytes, approx_else)
@@ -910,7 +1287,6 @@ transpile_for :: proc(t: ^Transpiler, node: ^Node_For) {
 	ws(t.w, strings.trim_space(node.start.expression.value))
 
 	ws(t.w, " {")
-	transpile_loc(t, node.start.open.pos)
 	indent(t)
 	write_newline(t)
 
@@ -925,15 +1301,8 @@ transpile_for :: proc(t: ^Transpiler, node: ^Node_For) {
 
 transpile_embed :: proc(t: ^Transpiler, node: ^Node_Embed) {
 	ws(t.w, "{")
-	transpile_loc(t, node.open.pos, fmt.tprintf("embedding %s ", node.path.value))
 	indent(t)
 	write_newline(t)
-
-	if with, ok := node.with.?; ok {
-		ws(t.w, "this := ")
-		ws(t.w, strings.trim_space(with.expr.value))
-		write_newline(t)
-	}
 
 	child_path, rok := resolve_relative_template(t.current_file, node.path.value, t.allocator)
 	if !rok {
@@ -976,20 +1345,62 @@ transpile_embed :: proc(t: ^Transpiler, node: ^Node_Embed) {
 			)
 			if lok {
 				sub: Transpiler
-				sub.allocator = t.allocator
+				init_transpiler(&sub, t.env, child_abs, t.allocator)
 				sub.w = t.w
-				sub.indent = t.indent
 				sub.indented = t.indented
-				sub.env = t.env
-				sub.current_file = child_abs
-				sub.block_chains = make(map[string][dynamic]Block_Layer, t.allocator)
-				sub.active_blocks = make([dynamic]Active_Block, t.allocator)
-				sub.macros = make(map[string]Macro_Def, t.allocator)
-				sub.macro_order = make([dynamic]string, t.allocator)
-				sub.macro_approx = make(map[string]int, t.allocator)
 
-				transpile_resolved_template(&sub, child_templ, child_abs, true)
-				t.approx_bytes += sub.approx_bytes
+				child_layers, pushed_keys, pushed_traces, child_params, chain_ok := resolve_layout_chain(&sub, child_templ, child_abs)
+				if chain_ok {
+					child_root := child_layers[len(child_layers) - 1]
+					if len(child_params) > 0 {
+						fmt.wprintf(sub.w, "__temple_embed :: proc(%s: ^%s.Builder, %s) {{", ARG_B, PKG_STRINGS, child_params)
+						indent(&sub)
+						write_newline(&sub)
+
+						emit_all_macros(&sub)
+						sub.current_file = child_root.file
+						for body_node in child_root.templ.content {
+							transpile_node(&sub, body_node)
+						}
+
+						dedent(&sub)
+						write_newline(&sub)
+						ws(sub.w, "}")
+						write_newline(&sub)
+
+						if with, ok := node.with.?; ok {
+							args := strip_outer_parens(with.expr.value)
+							if len(args) > 0 {
+								fmt.wprintf(sub.w, "__temple_embed(%s, %s)", ARG_B, args)
+							} else {
+								fmt.wprintf(sub.w, "__temple_embed(%s)", ARG_B)
+							}
+						} else {
+							fmt.wprintf(sub.w, "__temple_embed(%s)", ARG_B)
+						}
+					} else {
+						if with, ok := node.with.?; ok {
+							ws(sub.w, "this := ")
+							ws(sub.w, strings.trim_space(with.expr.value))
+							write_newline(&sub)
+						}
+
+						emit_all_macros(&sub)
+						sub.current_file = child_root.file
+						for body_node in child_root.templ.content {
+							transpile_node(&sub, body_node)
+						}
+					}
+
+					t.approx_bytes += sub.approx_bytes
+					if sub.uses_rt {
+						t.uses_rt = true
+					}
+					for imp in sub.odin_imports {
+						append(&t.odin_imports, imp)
+					}
+				}
+				cleanup_layout_chain(t.env, pushed_keys, pushed_traces)
 			}
 
 			delete_key(&t.env.active_files, child_key)
@@ -1098,13 +1509,8 @@ transpile_call :: proc(t: ^Transpiler, node: ^Node_Call) {
 	}
 
 	if len(args) > 0 {
-		fmt.wprintf(t.w, "%s += __temple_macro_%s(%s, %s) or_return", RET_N, name, ARG_W, args)
+		fmt.wprintf(t.w, "__temple_macro_%s(%s, %s)", name, ARG_B, args)
 	} else {
-		fmt.wprintf(t.w, "%s += __temple_macro_%s(%s) or_return", RET_N, name, ARG_W)
+		fmt.wprintf(t.w, "__temple_macro_%s(%s)", name, ARG_B)
 	}
-	transpile_loc(t, node.open.pos)
-}
-
-transpile_loc :: proc(t: ^Transpiler, pos: Pos, extra := "") {
-	fmt.wprintf(t.w, " /* %i:%i in template %s*/", pos.line + 1, pos.col + 1, extra)
 }

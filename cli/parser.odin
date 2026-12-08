@@ -11,6 +11,7 @@ Parser :: struct {
 	last_txt_node:  Maybe(^Node_Text),
 	trim_next_text: bool,
 	seen_extends:   bool,
+	seen_params:    bool,
 }
 
 Parser_Error :: struct {
@@ -39,6 +40,7 @@ Any_Node :: union {
 	^Node_Macro,
 	^Node_Call,
 	^Node_Import,
+	^Node_Params,
 }
 
 Node_Text :: struct {
@@ -124,7 +126,16 @@ Node_Import :: struct {
 	using node: Node,
 	open:       Token,
 	import_tok: Token,
+	alias:      Maybe(Token),
 	path:       Token,
+	close:      Token,
+}
+
+Node_Params :: struct {
+	using node: Node,
+	open:       Token,
+	params_tok: Token,
+	params:     Token,
 	close:      Token,
 }
 
@@ -165,6 +176,7 @@ parser_init_bytes :: proc(p: ^Parser, source: []byte, allocator := context.alloc
 	p.last_txt_node = nil
 	p.trim_next_text = false
 	p.seen_extends = false
+	p.seen_params = false
 }
 
 parser_init_str :: proc(p: ^Parser, source: string, allocator := context.allocator) {
@@ -238,7 +250,7 @@ parse :: proc(p: ^Parser) -> Template {
 			_ = error(p, t.pos, "%s", t.value)
 			break parse_loop
 
-		case .Output_Close, .Raw_Output_Close, .Process_Close, .If, .End, .EndBlock, .For, .Else, .ElseIf, .Embed_With, .Embed_Path, .Embed, .Extends, .Block, .Super, .Macro, .Call, .Import, .String_Lit, .Ident:
+		case .Output_Close, .Raw_Output_Close, .Process_Close, .If, .End, .EndBlock, .For, .Else, .ElseIf, .Embed_With, .Embed_Path, .Embed, .Extends, .Block, .Super, .Macro, .Call, .Import, .Params, .String_Lit, .Ident:
 			fallthrough
 
 		case:
@@ -329,30 +341,52 @@ parse_process :: proc(
 
 	switch process_type.type {
 	case .If:
-		return parse_if(p, process, process_type)
+		r, rok := parse_if(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .For:
-		return parse_for(p, process, process_type)
+		r, rok := parse_for(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .Embed:
-		return parse_embed(p, process, process_type)
+		r, rok := parse_embed(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .Extends:
-		return parse_extends(p, process, process_type, in_body)
+		r, rok := parse_extends(p, process, process_type, in_body)
+		if !rok { return {}, false }
+		return r, true
 	case .Block:
-		return parse_block(p, process, process_type)
+		r, rok := parse_block(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .Super:
-		return parse_super(p, process, process_type)
+		r, rok := parse_super(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .Macro:
-		return parse_macro(p, process, process_type, in_body)
+		r, rok := parse_macro(p, process, process_type, in_body)
+		if !rok { return {}, false }
+		return r, true
 	case .Call:
-		return parse_call(p, process, process_type)
+		r, rok := parse_call(p, process, process_type)
+		if !rok { return {}, false }
+		return r, true
 	case .Import:
-		return parse_import(p, process, process_type, in_body)
+		r, rok := parse_import(p, process, process_type, in_body)
+		if !rok { return {}, false }
+		return r, true
+	case .Params:
+		r, rok := parse_params(p, process, process_type, in_body)
+		if !rok { return {}, false }
+		return r, true
 	case .End, .EndBlock, .Process_Close, .Process_Open, .EOF, .Text, .Comment, .Illegal, .Output_Open, .Output_Close, .Raw_Output_Open, .Raw_Output_Close, .Else, .ElseIf, .Embed_Path, .Embed_With, .String_Lit, .Ident:
 		fallthrough
 	case:
 		error(
 			p,
 			process_type.pos,
-			"invalid process type token, expected \"if\", \"for\", \"embed\", \"extends\", \"block\", \"super\", \"macro\", \"call\" or \"import\", got: %q",
+			"invalid process type token, expected \"if\", \"for\", \"embed\", \"extends\", \"block\", \"super\", \"macro\", \"call\", \"import\" or \"params\", got: %q",
 			process_type.value,
 		) or_return
 	}
@@ -585,7 +619,7 @@ parse_body :: proc(
 		case .Illegal:
 			error(p, tok.pos, "%s", tok.value) or_return
 
-		case .Output_Close, .Raw_Output_Close, .Process_Close, .If, .End, .EndBlock, .For, .Else, .ElseIf, .Embed_With, .Embed_Path, .Embed, .Extends, .Block, .Super, .Macro, .Call, .Import, .String_Lit, .Ident:
+		case .Output_Close, .Raw_Output_Close, .Process_Close, .If, .End, .EndBlock, .For, .Else, .ElseIf, .Embed_With, .Embed_Path, .Embed, .Extends, .Block, .Super, .Macro, .Call, .Import, .Params, .String_Lit, .Ident:
 			fallthrough
 
 		case:
@@ -835,7 +869,14 @@ parse_import :: proc(p: ^Parser, process: Token, process_type: Token, in_body: b
 	t.open = process
 	t.import_tok = process_type
 
-	t.path = lexer_next(&p.lexer)
+	tok := lexer_next(&p.lexer)
+	if tok.type == .Ident {
+		t.alias = tok
+		t.path = lexer_next(&p.lexer)
+	} else {
+		t.path = tok
+	}
+
 	if t.path.type != .String_Lit || len(t.path.value) <= 2 {
 		error(p, t.path.pos, "invalid token after \"import\", expected a quoted template path, got: %q", t.path.value) or_return
 	}
@@ -843,6 +884,40 @@ parse_import :: proc(p: ^Parser, process: Token, process_type: Token, in_body: b
 	t.close = lexer_next(&p.lexer)
 	if t.close.type != .Process_Close {
 		error(p, t.close.pos, "invalid token after import path, expected \"%%}\", got: %q", t.close.value) or_return
+	}
+
+	if t.close.trim_right {
+		p.trim_next_text = true
+	}
+
+	ok = true
+	return
+}
+
+parse_params :: proc(p: ^Parser, process: Token, process_type: Token, in_body: bool) -> (t: ^Node_Params, ok: bool) {
+	assert(process_type.type == .Params)
+
+	if in_body {
+		error(p, process.pos, "\"params\" must be at the top level of a template") or_return
+	}
+	if p.seen_params {
+		error(p, process.pos, "template can only have one \"params\" declaration") or_return
+	}
+	p.seen_params = true
+
+	t = new(Node_Params, p.allocator)
+	t.derived = t
+	t.open = process
+	t.params_tok = process_type
+
+	t.params = lexer_next(&p.lexer)
+	if t.params.type != .Text || strings.trim_space(t.params.value) == "" {
+		error(p, t.params.pos, "invalid token following \"params\", expected parameter declarations, got: %q", t.params.value) or_return
+	}
+
+	t.close = lexer_next(&p.lexer)
+	if t.close.type != .Process_Close {
+		error(p, t.close.pos, "invalid token after params, expected \"%%}\", got: %q", t.close.value) or_return
 	}
 
 	if t.close.trim_right {

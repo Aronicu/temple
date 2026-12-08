@@ -1,1 +1,1 @@
-{{ this.s }}|{{ this.cs }}|{{ this.i }}|{{ this.i8v }}|{{ this.u }}|{{ this.f }}|{{ this.b }}|{{ this.r }}|{{ this.kind }}|{{ 42 }}|{{ true }}|{{ int(this.i + 1) }}
+{% params s: string, cs: cstring, i: int, i8v: i8, u: u64, f: f32, b: bool, r: rune, kind: Kind -%}{{ s }}|{{ cs }}|{{ i }}|{{ i8v }}|{{ u }}|{{ f }}|{{ b }}|{{ r }}|{{ kind }}|{{ 42 }}|{{ true }}|{{ int(i + 1) }}

@@ -54,9 +54,7 @@ collect_watch_snapshot :: proc(
 				continue
 			}
 
-			is_odin := strings.has_suffix(info.name, ".odin")
-			is_temple := strings.contains(info.name, ".temple")
-			if !is_odin && !is_temple {
+			if !is_template_file(info.name) && !strings.has_suffix(info.name, ".twig") && !strings.has_suffix(info.name, ".html") {
 				continue
 			}
 

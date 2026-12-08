@@ -41,6 +41,7 @@ Token_Type :: enum {
 	Macro,
 	Call,
 	Import,
+	Params,
 	String_Lit,
 	Ident,
 	End,
@@ -277,13 +278,17 @@ lexer_next :: proc(l: ^Lexer) -> (t: Token) {
 				t.type = .Import
 				t.value = lexer_consume(l, "import")
 				lexer_skip_spaces(l)
+			case lexer_match_keyword(l, "params", true):
+				t.type = .Params
+				t.value = lexer_consume(l, "params")
+				lexer_skip_spaces(l)
 			case:
 				t.type = .Illegal
 				t.value = lexer_consume_expr(l, "-%}", "%}")
 			}
 			l.process_kw = t.type
 
-		case (l.prev_token.type == .Embed || l.prev_token.type == .Extends || l.prev_token.type == .Import) && l.ch == '"':
+		case (l.prev_token.type == .Embed || l.prev_token.type == .Extends || l.prev_token.type == .Import || (l.prev_token.type == .Ident && l.process_kw == .Import)) && l.ch == '"':
 			start := l.cursor
 			lexer_read(l)
 			escaped := false
@@ -333,6 +338,16 @@ lexer_next :: proc(l: ^Lexer) -> (t: Token) {
 				t.type = .Illegal
 				t.value = lexer_consume_expr(l, "-%}", "%}")
 			}
+
+		case l.prev_token.type == .Import && is_ident_start(l.ch):
+			start := l.cursor
+			lexer_read(l)
+			for l.ch != EOF && is_ident_continue(l.ch) {
+				lexer_read(l)
+			}
+			t.type = .Ident
+			t.value = string(l.source[start:l.cursor])
+			lexer_skip_spaces(l)
 
 		case:
 			t.type = .Text

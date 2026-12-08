@@ -5,20 +5,6 @@ import "core:io"
 import "core:reflect"
 import "core:strings"
 
-/*
-A compiled template, the `with` proc will render the template into the writer using the given `this`.
-
-Use 'Compiled.with' to render the template into the given (recommended to be buffered) writer with 'this' set to the given T in the template.
-Use 'Compiled.approx_bytes' to resize your buffered writer before calling.
-
-The returned n is the number of bytes written to the writer.
-The returned err is any error that was returned by the writer.
-*/
-Compiled :: struct($T: typeid) {
-	with:         proc(w: io.Writer, this: T) -> (n: int, err: io.Error),
-	approx_bytes: int,
-}
-
 Raw :: distinct string
 
 raw :: proc(s: string) -> Raw {
@@ -79,7 +65,7 @@ write_escaped_rune :: proc(w: io.Writer, r: rune) -> (n: int, err: io.Error) {
 	}
 }
 
-write_escaped :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
+write_escaped_writer :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
 	when T == Raw {
 		return io.write_string(w, string(val))
 	} else when intrinsics.type_is_string(T) {
@@ -125,7 +111,7 @@ write_escaped :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
 	}
 }
 
-write_raw :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
+write_raw_writer :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
 	when T == Raw {
 		return io.write_string(w, string(val))
 	} else when intrinsics.type_is_string(T) {
@@ -169,6 +155,24 @@ write_raw :: proc(w: io.Writer, val: $T) -> (n: int, err: io.Error) {
 	} else {
 		#panic("temple: unsupported type in template output")
 	}
+}
+
+write_escaped_builder :: proc(b: ^strings.Builder, val: $T) {
+	_, _ = write_escaped_writer(strings.to_writer(b), val)
+}
+
+write_raw_builder :: proc(b: ^strings.Builder, val: $T) {
+	_, _ = write_raw_writer(strings.to_writer(b), val)
+}
+
+write_escaped :: proc {
+	write_escaped_writer,
+	write_escaped_builder,
+}
+
+write_raw :: proc {
+	write_raw_writer,
+	write_raw_builder,
 }
 
 safe_url :: proc(url: string, fallback := "") -> string {
@@ -228,55 +232,4 @@ safe_url :: proc(url: string, fallback := "") -> string {
 	case:
 		return fallback
 	}
-}
-
-render_to_builder :: proc(
-	tmpl: Compiled($T),
-	data: T,
-	allocator := context.allocator,
-) -> (
-	b: strings.Builder,
-	err: io.Error,
-) {
-	cap_hint := tmpl.approx_bytes
-	if cap_hint < 0 {
-		cap_hint = 0
-	}
-	b = strings.builder_make_len_cap(0, cap_hint, allocator)
-	_, err = tmpl.with(strings.to_writer(&b), data)
-	return
-}
-
-render_to_string :: proc(
-	tmpl: Compiled($T),
-	data: T,
-	allocator := context.allocator,
-) -> (
-	res: string,
-	err: io.Error,
-) {
-	b: strings.Builder
-	b, err = render_to_builder(tmpl, data, allocator)
-	if err != nil {
-		strings.builder_destroy(&b)
-		return "", err
-	}
-	return strings.to_string(b), nil
-}
-
-render_to_bytes :: proc(
-	tmpl: Compiled($T),
-	data: T,
-	allocator := context.allocator,
-) -> (
-	res: []byte,
-	err: io.Error,
-) {
-	b: strings.Builder
-	b, err = render_to_builder(tmpl, data, allocator)
-	if err != nil {
-		strings.builder_destroy(&b)
-		return nil, err
-	}
-	return b.buf[:], nil
 }

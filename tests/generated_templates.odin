@@ -2,171 +2,196 @@
 
 package temple_tests
 
-import __temple_io "core:io"
+import __temple_strings "core:strings"
 import __temple_rt ".."
+import str "core:strings"
 
-compiled_inline :: compiled
+Raw :: __temple_rt.Raw
+safe_url :: __temple_rt.safe_url
 
-compiled :: proc($path: string, $T: typeid) -> __temple_rt.Compiled(T) {
-	Raw :: __temple_rt.Raw
-	raw :: __temple_rt.raw
-	safe_url :: __temple_rt.safe_url
-
-	when path == "templates/escaping.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.xss) or_return /* 1:1 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|<a href=\"") or_return /* 1:15 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, safe_url(this.href)) or_return /* 1:25 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "\">link</a>") or_return /* 1:50 in template */
-				return
-			}, 
-			approx_bytes = 40,
+control :: proc(rows: []int, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 23, allocator)
+	__temple_b := &__temple_builder
+	__temple_strings.write_string(__temple_b, "<div>")
+	for row in rows {
+		__temple_strings.write_string(__temple_b, "[")
+		if row == 0 {
+			__temple_strings.write_string(__temple_b, "zero")
+			
+		} else if row == 1 {
+			__temple_strings.write_string(__temple_b, "one")
+			
+		} else {
+			for k in 0..<row {
+				__temple_rt.write_escaped(__temple_b, k)
+				
+			}
+			
 		}
-	} else 	when path == "templates/raw.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_rt.write_raw(__temple_w, this.raw_html) or_return /* 1:1 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:22 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.trusted) or_return /* 1:23 in template */
-				return
-			}, 
-			approx_bytes = 21,
-		}
-	} else 	when path == "templates/types.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.s) or_return /* 1:1 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:13 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.cs) or_return /* 1:14 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:27 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.i) or_return /* 1:28 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:40 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.i8v) or_return /* 1:41 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:55 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.u) or_return /* 1:56 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:68 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.f) or_return /* 1:69 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:81 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.b) or_return /* 1:82 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:94 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.r) or_return /* 1:95 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:107 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.kind) or_return /* 1:108 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:123 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, 42) or_return /* 1:124 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:132 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, true) or_return /* 1:133 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 1:143 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, int(this.i + 1)) or_return /* 1:144 in template */
-				return
-			}, 
-			approx_bytes = 131,
-		}
-	} else 	when path == "templates/control.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_io.write_string(__temple_w, "<div>") or_return /* 1:21 in template */
-				for row in this.rows { /* 3:1 in template */
-					__temple_n += __temple_io.write_string(__temple_w, "[") or_return /* 3:29 in template */
-					if row == 0 { /* 5:3 in template */
-						__temple_n += __temple_io.write_string(__temple_w, "zero") or_return /* 5:22 in template */
-						
-					} else if row == 1 { /* 7:3 in template */
-						__temple_n += __temple_io.write_string(__temple_w, "one") or_return /* 7:26 in template */
-						
-					} else { /* 9:3 in template */
-						for k in 0..<row { /* 10:5 in template */
-							__temple_n += __temple_rt.write_escaped(__temple_w, k) or_return /* 10:29 in template */
-							
-						}
-						
-					}
-					__temple_n += __temple_io.write_string(__temple_w, "]") or_return /* 11:14 in template */
-					
-				}
-				__temple_n += __temple_io.write_string(__temple_w, "</div>") or_return /* 13:12 in template */
-				return
-			}, 
-			approx_bytes = 23,
-		}
-	} else 	when path == "templates/embed_parent.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_io.write_string(__temple_w, "[") or_return /* 1:1 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.title) or_return /* 1:2 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "]") or_return /* 1:18 in template */
-				{ /* 1:19 in template embedding "embed_child.temple.twig" */
-					this := this.child
-					__temple_n += __temple_io.write_string(__temple_w, "(") or_return /* 1:1 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, this.label) or_return /* 1:2 in template */
-					__temple_n += __temple_io.write_string(__temple_w, ":") or_return /* 1:18 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, this.qty) or_return /* 1:19 in template */
-					__temple_n += __temple_io.write_string(__temple_w, ")") or_return /* 1:33 in template */
-					
-				}
-				return
-			}, 
-			approx_bytes = 35,
-		}
-	} else 	when path == "Inline: {{ this.label }}" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_io.write_string(__temple_w, "Inline: ") or_return /* 1:1 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.label) or_return /* 1:9 in template */
-				return
-			}, 
-			approx_bytes = 18,
-		}
-	} else 	when path == "templates/layout_page.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_n += __temple_io.write_string(__temple_w, "<html><title>") or_return /* 1:1 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "Base") or_return /* 1:31 in template */
-				__temple_n += __temple_io.write_string(__temple_w, " | ") or_return /* 2:29 in template */
-				__temple_n += __temple_rt.write_escaped(__temple_w, this.page_title) or_return /* 2:32 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "</title><body>") or_return /* 1:44 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "<section>") or_return /* 2:21 in template */
-				{ /* 3:18 in template embedding "embed_child.temple.twig" */
-					this := this.child
-					__temple_n += __temple_io.write_string(__temple_w, "(") or_return /* 1:1 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, this.label) or_return /* 1:2 in template */
-					__temple_n += __temple_io.write_string(__temple_w, ":") or_return /* 1:18 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, this.qty) or_return /* 1:19 in template */
-					__temple_n += __temple_io.write_string(__temple_w, ")") or_return /* 1:33 in template */
-					
-				}
-				__temple_n += __temple_io.write_string(__temple_w, "</section>") or_return /* 2:59 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "</body><footer>") or_return /* 1:93 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "Foot") or_return /* 1:126 in template */
-				__temple_n += __temple_io.write_string(__temple_w, "</footer></html>") or_return /* 1:139 in template */
-				return
-			}, 
-			approx_bytes = 121,
-		}
-	} else 	when path == "templates/macros.temple.twig" {
-		return {
-			with = proc(__temple_w: __temple_io.Writer, this: T) -> (__temple_n: int, __temple_err: __temple_io.Error) {
-				__temple_macro_badge :: proc(__temple_w: __temple_io.Writer, label: string, count: int) -> (__temple_n: int, __temple_err: __temple_io.Error) { /* 1:1 in template */
-					__temple_n += __temple_io.write_string(__temple_w, "<span class=\"badge\">") or_return /* 1:46 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, label) or_return /* 2:21 in template */
-					__temple_n += __temple_io.write_string(__temple_w, ":") or_return /* 2:32 in template */
-					__temple_n += __temple_rt.write_escaped(__temple_w, count) or_return /* 2:33 in template */
-					__temple_n += __temple_io.write_string(__temple_w, "</span>") or_return /* 2:44 in template */
-					return
-				}
-				__temple_macro_divider :: proc(__temple_w: __temple_io.Writer) -> (__temple_n: int, __temple_err: __temple_io.Error) { /* 2:1 in template */
-					__temple_n += __temple_io.write_string(__temple_w, "|") or_return /* 2:23 in template */
-					return
-				}
-				__temple_n += __temple_macro_badge(__temple_w, this.name, this.count) or_return /* 5:1 in template */
-				__temple_n += __temple_macro_divider(__temple_w) or_return /* 5:42 in template */
-				__temple_n += __temple_macro_badge(__temple_w, "ok", 2) or_return /* 5:64 in template */
-				return
-			}, 
-			approx_bytes = 97,
-		}
-	} else {
-		#panic("undefined template \"" + path + "\" did you run the temple transpiler?")
+		__temple_strings.write_string(__temple_b, "]")
+		
 	}
+	__temple_strings.write_string(__temple_b, "</div>")
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+embed_parent :: proc(title: string, child: Child_Data, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 58, allocator)
+	__temple_b := &__temple_builder
+	__temple_strings.write_string(__temple_b, "[")
+	__temple_rt.write_escaped(__temple_b, title)
+	__temple_strings.write_string(__temple_b, "]")
+	{
+		this := child
+		__temple_strings.write_string(__temple_b, "(")
+		__temple_rt.write_escaped(__temple_b, this.label)
+		__temple_strings.write_string(__temple_b, ":")
+		__temple_rt.write_escaped(__temple_b, this.qty)
+		__temple_strings.write_string(__temple_b, ")")
+		
+	}
+	{
+		__temple_embed :: proc(__temple_b: ^__temple_strings.Builder, label: string, qty: int) {
+			__temple_strings.write_string(__temple_b, "(")
+			__temple_rt.write_escaped(__temple_b, label)
+			__temple_strings.write_string(__temple_b, ":")
+			__temple_rt.write_escaped(__temple_b, qty)
+			__temple_strings.write_string(__temple_b, ")")
+			
+		}
+		__temple_embed(__temple_b, child.label, child.qty)
+	}
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+escaping :: proc(xss: string, href: string, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 40, allocator)
+	__temple_b := &__temple_builder
+	__temple_rt.write_escaped(__temple_b, xss)
+	__temple_strings.write_string(__temple_b, "|<a href=\"")
+	__temple_rt.write_escaped(__temple_b, safe_url(href))
+	__temple_strings.write_string(__temple_b, "\">link</a>")
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+layout_page :: proc(page_title: string, child: Child_Data, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 121, allocator)
+	__temple_b := &__temple_builder
+	__temple_strings.write_string(__temple_b, "<html><title>")
+	__temple_strings.write_string(__temple_b, "Base")
+	__temple_strings.write_string(__temple_b, " | ")
+	__temple_rt.write_escaped(__temple_b, page_title)
+	__temple_strings.write_string(__temple_b, "</title><body>")
+	__temple_strings.write_string(__temple_b, "<section>")
+	{
+		this := child
+		__temple_strings.write_string(__temple_b, "(")
+		__temple_rt.write_escaped(__temple_b, this.label)
+		__temple_strings.write_string(__temple_b, ":")
+		__temple_rt.write_escaped(__temple_b, this.qty)
+		__temple_strings.write_string(__temple_b, ")")
+		
+	}
+	__temple_strings.write_string(__temple_b, "</section>")
+	__temple_strings.write_string(__temple_b, "</body><footer>")
+	__temple_strings.write_string(__temple_b, "Foot")
+	__temple_strings.write_string(__temple_b, "</footer></html>")
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+macros :: proc(name: string, count: int, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 97, allocator)
+	__temple_b := &__temple_builder
+	__temple_macro_badge :: proc(__temple_b: ^__temple_strings.Builder, label: string, count: int) {
+		__temple_strings.write_string(__temple_b, "<span class=\"badge\">")
+		__temple_rt.write_escaped(__temple_b, label)
+		__temple_strings.write_string(__temple_b, ":")
+		__temple_rt.write_escaped(__temple_b, count)
+		__temple_strings.write_string(__temple_b, "</span>")
+		
+	}
+	__temple_macro_divider :: proc(__temple_b: ^__temple_strings.Builder) {
+		__temple_strings.write_string(__temple_b, "|")
+		
+	}
+	__temple_macro_badge(__temple_b, name, count)
+	__temple_macro_divider(__temple_b)
+	__temple_macro_badge(__temple_b, "ok", 2)
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+no_params_dynamic :: proc(allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 10, allocator)
+	__temple_b := &__temple_builder
+	for i in 0..<3 {
+		__temple_rt.write_escaped(__temple_b, i)
+		
+	}
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+raw :: proc(raw_html: string, trusted: Raw, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 21, allocator)
+	__temple_b := &__temple_builder
+	__temple_rt.write_raw(__temple_b, raw_html)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, trusted)
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+static_backtick :: `hello ` + "`" + `world` + "`"
+
+static_page :: `<html><title>Base</title><body>Static</body><footer>Foot</footer></html>`
+
+sub_nested_page :: proc(x, y: int, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 10, allocator)
+	__temple_b := &__temple_builder
+	__temple_rt.write_escaped(__temple_b, x + y)
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+types :: proc(s: string, cs: cstring, i: int, i8v: i8, u: u64, f: f32, b: bool, r: rune, kind: Kind, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 131, allocator)
+	__temple_b := &__temple_builder
+	__temple_rt.write_escaped(__temple_b, s)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, cs)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, i)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, i8v)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, u)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, f)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, b)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, r)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, kind)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, 42)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, true)
+	__temple_strings.write_string(__temple_b, "|")
+	__temple_rt.write_escaped(__temple_b, int(i + 1))
+
+	return __temple_strings.to_string(__temple_builder)
+}
+
+with_import :: proc(name: string, allocator := context.allocator) -> string {
+	__temple_builder := __temple_strings.builder_make_len_cap(0, 10, allocator)
+	__temple_b := &__temple_builder
+	__temple_rt.write_escaped(__temple_b, str.to_upper(name, context.temp_allocator))
+
+	return __temple_strings.to_string(__temple_builder)
 }

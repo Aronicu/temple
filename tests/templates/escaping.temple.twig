@@ -1,1 +1,1 @@
-{{ this.xss }}|<a href="{{ safe_url(this.href) }}">link</a>
+{% params xss: string, href: string -%}{{ xss }}|<a href="{{ safe_url(href) }}">link</a>

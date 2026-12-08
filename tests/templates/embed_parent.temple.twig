@@ -1,1 +1,1 @@
-[{{ this.title }}]{% embed "embed_child.temple.twig" with this.child %}
+{% params title: string, child: Child_Data -%}[{{ title }}]{% embed "_embed_child.temple.twig" with child %}{% embed "_embed_badge.temple.twig" with (child.label, child.qty) %}
